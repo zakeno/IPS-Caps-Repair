@@ -363,7 +363,7 @@ function buildPdf(opts) {
       let y = top;
       if (seg) {
         P.rect(x, y, COLW, SEGH, 0.8);
-        P.ctext((opts.unitWord || 'SEGMENT') + ' ' + seg.label + (seg.type && !opts.hideType ? '  -  ' + seg.type : ''), x, COLW, y + 11.5, 9, true);
+        P.ctext((seg.unit || opts.unitWord || 'SEGMENT') + ' ' + seg.label + (seg.type && !opts.hideType ? '  -  ' + seg.type : ''), x, COLW, y + 11.5, 9, true);
       }
       y += SEGH + 2;
       opts.stages.forEach((st) => {

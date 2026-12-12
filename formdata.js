@@ -10,6 +10,8 @@ var FORM = {
   title1: 'SEGMENT REPAIR INSPECTION CHECKLIST',
   title2: 'SEGMENT REPAIR INSPECTION CHECKLIST (Photos)',
   repairType: 'Crack inducer cap repair',
+  repairTypeBoth: 'Crack inducer cap & previous repair',
+  repairTypePrevious: 'Previous repair',
   cms: 'S2-FGJV-TEC-CMS-0050_I',
   types: ['SC1', 'SC2', 'SC4', 'SC5', 'SC7', 'IPT'],
   locations: ['T.L', 'T.R', 'L.L', 'L.R'],

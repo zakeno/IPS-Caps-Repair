@@ -95,11 +95,25 @@
   }
   function getSeg(u, id) { return u.segments.filter(function (s) { return s.id === id; })[0]; }
   function getCap(seg, id) { return seg ? seg.caps.filter(function (c) { return c.id === id; })[0] : null; }
-  function locList(seg) {
-    var l = seg.caps.map(function (c) { return c.loc; });
+  function isPrev(c) { return c.kind === 'prev'; }
+  function capsOf(seg) { return seg.caps.filter(function (c) { return !isPrev(c); }); }
+  function prevOf(seg) { return seg.caps.filter(isPrev); }
+  function ordered(seg) { return capsOf(seg).concat(prevOf(seg)); }
+  function itemName(seg, c) { var list = isPrev(c) ? prevOf(seg) : capsOf(seg); return (isPrev(c) ? 'Previous repair ' : 'Cap ') + (list.indexOf(c) + 1); }
+  function locList(items) {
+    var l = items.map(function (c) { return c.loc; });
     return l.length < 2 ? l.join('') : l.slice(0, -1).join(', ') + ' & ' + l[l.length - 1];
   }
-  function remark(seg) { var n = seg.caps.length; return n + 'x cap' + (n === 1 ? ': ' : ' - ') + locList(seg); }
+  function remark(seg) {
+    var out = [], caps = capsOf(seg), prev = prevOf(seg);
+    if (caps.length) out.push(caps.length + 'x cap' + (caps.length === 1 ? ': ' : ' - ') + locList(caps));
+    if (prev.length) out.push(prev.length + 'x previous repair' + (prev.length === 1 ? ': ' : ' - ') + locList(prev));
+    return out.join(', ');
+  }
+  function repairType(seg) {
+    if (!prevOf(seg).length) return FORM.repairType;
+    return capsOf(seg).length ? FORM.repairTypeBoth : FORM.repairTypePrevious;
+  }
   function utnLabel(u, seg) { return u.utn + ' ' + seg.label; }
   function toast(msg, ms) {
     clearTimeout(toastTimer);
@@ -199,15 +213,15 @@
 
   /* ---------- export ---------- */
   function segName(s) { return cleanId(s.label) || 'SEG'; }
-  function locName(c) { return (c.loc || '').replace(/\./g, ''); }
+  function locName(c) { return (isPrev(c) ? 'PR-' : '') + (c.loc || '').replace(/\./g, ''); }
   function missingFor(u, segs) {
     var m = [];
     if (needSetup()) m.push('initials in Settings');
     if (!(u.expiry || '').trim()) m.push('expiry (item 3)');
     if (!segs.length) m.push('at least one segment');
     segs.forEach(function (s) {
-      if (!s.caps.length) m.push('a cap for segment ' + s.label);
-      s.caps.forEach(function (c, i) { if (!c.loc) m.push('location of cap ' + (i + 1) + ' (segment ' + s.label + ')'); });
+      if (!s.caps.length) m.push('a cap or previous repair for segment ' + s.label);
+      s.caps.forEach(function (c) { if (!c.loc) m.push('location of ' + itemName(s, c).toLowerCase() + ' (segment ' + s.label + ')'); });
     });
     return m;
   }
@@ -216,13 +230,13 @@
     var s = S();
     var shlPresent = !!((s.shlName || '').trim() || (s.shlDesig || '').trim());
     var vals = { expiry: u.expiry.trim() };
-    var caps = sg.caps.map(function (c) {
+    var caps = ordered(sg).map(function (c) {
       var photos = {};
       STAGES.forEach(function (st) {
         var p = c.photos[st.k];
         photos[st.k] = p ? { bytes: new Uint8Array(p.buf), w: p.w, h: p.h } : null;
       });
-      return { label: c.loc, type: 'IPT', photos: photos };
+      return { label: c.loc, type: 'IPT', unit: isPrev(c) ? 'PREVIOUS REPAIR' : 'CAP', photos: photos };
     });
     return buildPdf({
       utn: utnLabel(u, sg), utnLabel: utnLabel(u, sg),
@@ -234,7 +248,7 @@
         sections: FORM.sections.map(function (sec) {
           return { title: sec.title, after: sec.after, rows: sec.rows.map(function (r) { return { t: r.t, on: r.on, r: r.field ? vals[r.field] : r.r }; }) };
         }),
-        repairType: FORM.repairType, cms: FORM.cms,
+        repairType: repairType(sg), cms: FORM.cms,
         remarks: [remark(sg)],
         initials: { c: s.fgjv, q: s.qua, s: shlPresent ? shlInitials(s.shlName) : 'Not Present' },
         shlPresent: shlPresent, prodName: s.prodName, prodDesig: s.prodDesig,
@@ -252,7 +266,15 @@
   function photoName(u, s, c, st, p) { return u.utn + '_' + segName(s) + '_' + locName(c) + '_' + st.file + '_' + dstr(p.ts) + '.jpg'; }
   function allPhotos(u) {
     var out = [];
-    u.segments.forEach(function (s) { s.caps.forEach(function (c) { STAGES.forEach(function (st) { var p = c.photos[st.k]; if (p) out.push({ name: photoName(u, s, c, st, p), buf: p.buf }); }); }); });
+    var seen = {};
+    u.segments.forEach(function (s) { s.caps.forEach(function (c) { STAGES.forEach(function (st) {
+      var p = c.photos[st.k];
+      if (!p) return;
+      var name = photoName(u, s, c, st, p);
+      seen[name] = (seen[name] || 0) + 1;
+      if (seen[name] > 1) name = name.replace('.jpg', '_' + seen[name] + '.jpg');
+      out.push({ name: name, buf: p.buf });
+    }); }); });
     return out;
   }
   function exportZip(u) {
@@ -376,7 +398,7 @@
     if (p) {
       var url = URL.createObjectURL(new Blob([p.buf], { type: 'image/jpeg' }));
       urls.push(url);
-      h += '<div class="thumb"><img alt="' + esc(st.label + ' cap ' + cap.loc) + '" src="' + url + '"></div>';
+      h += '<div class="thumb"><img alt="' + esc(st.label + (isPrev(cap) ? ' previous repair ' : ' cap ') + cap.loc) + '" src="' + url + '"></div>';
       h += '<div class="stage-actions"><button class="small" data-act="shoot" ' + ids + '>Retake</button><button class="small danger" data-act="rmphoto" ' + ids + ' aria-label="Remove photo">✕</button></div>';
     } else {
       h += '<button class="shoot" data-act="shoot" ' + ids + '><span class="cam" aria-hidden="true">📷</span><span>' + st.short + '</span></button>';
@@ -398,21 +420,22 @@
       h += '<button class="chip" data-act="addseg" data-l="' + L + '"' + (used ? ' disabled' : '') + '>' + L + '</button>';
     });
     h += '</div><form id="f-seg" class="row" autocomplete="off"><input id="in-seg" type="text" placeholder="Other, e.g. A2" aria-label="Other segment" maxlength="12" autocapitalize="characters"><button type="submit">Add</button></form></div>';
-    if (!u.segments.length) h += '<div class="empty">Tap a letter to add each segment with cap repairs.</div>';
+    if (!u.segments.length) h += '<div class="empty">Tap a letter to add each segment with cap or previous repairs.</div>';
     u.segments.forEach(function (s) {
       var sc = counts({ segments: [s] });
       h += '<div class="card"><div class="seg-head"><span class="seg-title">' + esc(u.utn + ' ' + s.label) + '</span><span class="pill' + (sc.total && sc.have === sc.total ? ' done' : '') + '" style="margin-left:auto">' + sc.have + ' / ' + sc.total + '</span><button class="small danger" data-act="rmseg" data-seg="' + esc(s.id) + '" aria-label="Remove segment ' + esc(s.label) + '">Remove</button></div>';
       if (s.caps.length && s.caps.every(function (x) { return x.loc; })) h += '<p class="note" style="margin:0">General remarks: ' + esc(remark(s)) + '</p>';
-      s.caps.forEach(function (cap, i) {
-        h += '<div class="cap"><div class="seg-head"><span class="stage-label">Cap ' + (i + 1) + (cap.loc ? '' : ' <b class="req">choose location</b>') + '</span><button class="small danger" style="margin-left:auto" data-act="rmcap" data-seg="' + esc(s.id) + '" data-cap="' + esc(cap.id) + '" aria-label="Remove cap ' + (i + 1) + '">Remove cap</button></div><div class="chips">';
+      ordered(s).forEach(function (cap) {
+        var name = itemName(s, cap), kind = isPrev(cap) ? 'previous repair' : 'cap';
+        h += '<div class="cap"><div class="seg-head"><span class="stage-label">' + name + (cap.loc ? '' : ' <b class="req">choose location</b>') + '</span><button class="small danger" style="margin-left:auto" data-act="rmcap" data-seg="' + esc(s.id) + '" data-cap="' + esc(cap.id) + '" aria-label="Remove ' + name.toLowerCase() + '">Remove ' + kind + '</button></div><div class="chips">';
         LOCS.forEach(function (L) { h += '<button class="chip small' + (cap.loc === L ? ' sel' : '') + '" data-act="setloc" data-seg="' + esc(s.id) + '" data-cap="' + esc(cap.id) + '" data-t="' + L + '" aria-pressed="' + (cap.loc === L) + '">' + L + '</button>'; });
         h += '</div><div class="stages">';
         STAGES.forEach(function (st) { h += stageHtml(s, cap, st); });
         h += '</div></div>';
       });
-      h += '<div class="row"><button class="grow" data-act="addcap" data-seg="' + esc(s.id) + '">+ Add cap</button><button class="primary grow" data-act="pdf" data-seg="' + esc(s.id) + '">Save PDF</button></div></div>';
+      h += '<div class="row"><button class="grow" data-act="addcap" data-seg="' + esc(s.id) + '">+ Add cap</button><button class="grow" data-act="addprev" data-seg="' + esc(s.id) + '">+ Previous repair</button></div><div class="row"><button class="primary grow" data-act="pdf" data-seg="' + esc(s.id) + '">Save PDF</button></div></div>';
     });
-    h += '<div class="card"><h2>Export</h2><div class="row"><button class="primary grow" data-act="pdf">Save all forms (ZIP)</button></div><div class="row"><button class="grow" data-act="jpgs">Save to Photos</button><button class="grow" data-act="zip">Photos as ZIP</button></div><p class="note" style="margin:0">Each PDF is page 1 of Form 0008 followed by the cap photo pages, two caps per page. The form date and your signature (if saved in Settings) are filled in. QUA and SHL signatures are left blank.</p></div>';
+    h += '<div class="card"><h2>Export</h2><div class="row"><button class="primary grow" data-act="pdf">Save all forms (ZIP)</button></div><div class="row"><button class="grow" data-act="jpgs">Save to Photos</button><button class="grow" data-act="zip">Photos as ZIP</button></div><p class="note" style="margin:0">Each PDF is page 1 of Form 0008 followed by the photo pages, two repairs per page. The form date and your signature (if saved in Settings) are filled in. QUA and SHL signatures are left blank.</p></div>';
     h += '<button class="danger" data-act="rmutn">Delete this UTN</button>';
     return h;
   }
@@ -493,9 +516,10 @@
     else if (act === 'addseg' && u) addSeg(u, b.getAttribute('data-l'));
     else if (act === 'setloc' && u) { var cp = getCap(segObj(), cap); if (cp) { cp.loc = b.getAttribute('data-t'); keep(u); } }
     else if (act === 'addcap' && u) { var sa = segObj(); if (sa) { sa.caps.push({ id: uid(), loc: '', photos: {} }); keep(u); } }
+    else if (act === 'addprev' && u) { var sb = segObj(); if (sb) { sb.caps.push({ id: uid(), kind: 'prev', loc: '', photos: {} }); keep(u); } }
     else if (act === 'rmcap' && u) {
-      var sc2 = segObj();
-      ask('Remove this cap and its photos?', 'Remove').then(function (ok) {
+      var sc2 = segObj(), gone = getCap(sc2, cap);
+      ask('Remove this ' + (gone && isPrev(gone) ? 'previous repair' : 'cap') + ' and its photos?', 'Remove').then(function (ok) {
         if (!ok || !sc2) return;
         sc2.caps = sc2.caps.filter(function (x) { return x.id !== cap; });
         save(u).then(render);
